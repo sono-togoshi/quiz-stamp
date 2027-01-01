@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>クイズスタンプラリー</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 16px;
+      background: #f5efe3;
+      color: #5b4328;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    .panel {
+      width: min(100%, 760px);
+      background: #fffaf0;
+      border: 1px solid #cbb692;
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .loaders {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      font-size: 14px;
+    }
+    .choices {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+    button {
+      padding: 10px 14px;
+      border: 1px solid #8a6934;
+      border-radius: 6px;
+      background: #fff;
+      color: #5b4328;
+      font-size: 15px;
+      cursor: pointer;
+    }
+    button.primary {
+      background: #8a6934;
+      color: #fff;
+    }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 12px;
+      font-size: 14px;
+    }
+    #board {
+      width: min(100%, 760px);
+      height: auto;
+      background: #fff;
+      border: 2px solid #8a6934;
+      border-radius: 10px;
+    }
+    /* ご褒美モード：完成画像だけを表示 */
+    body.reward-mode {
+      padding: 0;
+      background: #101d43;
+      justify-content: center;
+    }
+    body.reward-mode .ui-chrome {
+      display: none;
+    }
+    body.reward-mode #board {
+      width: min(100vw, 960px);
+      max-height: 100vh;
+      object-fit: contain;
+      border: none;
+      border-radius: 0;
+      background: transparent;
+    }
+  </style>
+</head>
+<body>
+  <h1 class="ui-chrome" style="margin:0;font-size:24px;">クイズスタンプラリー</h1>
+
+  <section class="panel ui-chrome">
+    <div class="loaders">
+      <label>画像差替: <input type="file" id="imgInput" accept="image/*"></label>
+      <label>クイズTXT差替: <input type="file" id="txtInput" accept=".txt,text/plain"></label>
+      <button id="resetBtn" type="button">リセット</button>
+    </div>
+    <p id="status" style="margin:8px 0 0;font-size:13px;color:#7a5e3a;"></p>
+  </section>
+
+  <canvas id="board" width="1200" height="800"></canvas>
+
+  <section class="panel ui-chrome" id="quizBox">
+    <div id="questionProgress" style="font-size:13px;opacity:0.8;"></div>
+    <h2 id="questionText" style="margin:6px 0 0;font-size:18px;">クイズを読み込み中...</h2>
+    <div class="choices" id="choices"></div>
+    <p id="feedback" style="margin:10px 0 0;font-weight:bold;"></p>
+    <div class="meta">
+      <span id="pieceStatus">獲得ピース: 0 / 4</span>
+      <div>
+        <button id="prevQ" type="button">前の問題</button>
+        <button id="nextQ" type="button">次の問題</button>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    (() => {
+      const params = new URLSearchParams(location.search);
+      const IMG_FILE = params.get("img") || "image.png";
+      const QUIZ_FILE = params.get("quiz") || "quiz.txt";
+      const STORAGE_KEY = `quiz-rally-progress:${location.pathname}:${IMG_FILE}`;
+
+      if (params.get("reset") === "1") {
+        localStorage.removeItem(STORAGE_KEY);
+        params.delete("reset");
+        const nextUrl = location.pathname + (params.toString() ? `?${params}` : "");
+        location.replace(nextUrl);
+        return;
+      }
+
+      const board = document.getElementById("board");
+      const ctx = board.getContext("2d");
+      const statusEl = document.getElementById("status");
+      const questionProgress = document.getElementById("questionProgress");
+      const questionText = document.getElementById("questionText");
+      const choicesEl = document.getElementById("choices");
+      const feedbackEl = document.getElementById("feedback");
+      const pieceStatusEl = document.getElementById("pieceStatus");
+
+      const fallbackQuizzes = [
+        { q: "サンプル問題1：1年は何か月？", options: ["10か月", "12か月", "24か月", "6か月"], ans: 2, piece: 1 },
+        { q: "サンプル問題2：水の化学記号は？", options: ["CO2", "O2", "H2O", "NaCl"], ans: 3, piece: 2 },
+        { q: "サンプル問題3：富士山の標高に最も近いのは？", options: ["約2776m", "約3776m", "約4776m", "約1776m"], ans: 2, piece: 3 },
+        { q: "サンプル問題4：光の三原色に含まれないのは？", options: ["赤", "緑", "黄", "青"], ans: 3, piece: 4 }
+      ];
+
+      let quizzes = fallbackQuizzes;
+      let currentQ = 0;
+      let unlocked = loadProgress();
+      let sourceImg = new Image();
+      let isCompleteReward = false;
+
+      function loadProgress() {
+        try {
+          const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+          if (Array.isArray(raw) && raw.length === 4) return raw.map(Boolean);
+        } catch (_) {}
+        return [false, false, false, false];
+      }
+
+      function saveProgress() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(unlocked));
+        } catch (_) {}
+      }
+
+function parseQuizTxt(text) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const list = [];
+  let current = null;
+
+  for (const line of lines) {
+    const qMatch = line.match(/^Q\d+[\s ]+(.+)$/);
+    if (qMatch) {
+      if (current) list.push(current);
+      current = { q: qMatch[1], options: [], piece: list.length + 1 };
+      continue;
+    }
+    const optMatch = line.match(/^([A-D])[\s ]+(.+)$/);
+    if (optMatch && current) {
+      current.options.push(optMatch[2]);
+    }
+  }
+  if (current) list.push(current);
+  return list;
+}
+
+function parseAnswerTxt(text) {
+  const map = { A: 1, B: 2, C: 3, D: 4 };
+  return text
+    .split(/\r?\n/)
+    .map(l => l.trim().toUpperCase())
+    .filter(Boolean)
+    .map(ch => map[ch] || 1);
+}
+
+Promise.all([
+  fetch("Quiz.txt", { cache: "no-store" }).then(r => r.ok ? r.text() : Promise.reject()),
+  fetch("Answer.txt", { cache: "no-store" }).then(r => r.ok ? r.text() : Promise.reject())
+]).then(([qText, aText]) => {
+  const parsedQ = parseQuizTxt(qText);
+  const answers = parseAnswerTxt(aText);
+  if (parsedQ.length) {
+    quizzes = parsedQ.map((item, i) => ({
+      q: item.q,
+      options: item.options.length === 4 ? item.options : ["A", "B", "C", "D"],
+      ans: answers[i] || 1,
+      piece: (i % 4) + 1
+    }));
+    currentQ = 0;
+    renderQuiz();
+  }
+}).catch(() => {
+  quizzes = fallbackQuizzes;
+  renderQuiz();
+});
+      checkRewardMode();
+    })();
+  </script>
+</body>
+</html>
