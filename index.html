@@ -66,7 +66,6 @@
       border: 2px solid #8a6934;
       border-radius: 10px;
     }
-    /* ご褒美モード：完成画像だけを表示 */
     body.reward-mode {
       padding: 0;
       background: #101d43;
@@ -106,7 +105,7 @@
     <p id="feedback" style="margin:10px 0 0;font-weight:bold;"></p>
     <div class="meta">
       <span id="pieceStatus">獲得ピース: 0 / 4</span>
-      <div>
+      <div id="navButtons" style="display:none;">
         <button id="prevQ" type="button">前の問題</button>
         <button id="nextQ" type="button">次の問題</button>
       </div>
@@ -117,7 +116,9 @@
     (() => {
       const params = new URLSearchParams(location.search);
       const IMG_FILE = params.get("img") || "image.png";
-      const QUIZ_FILE = params.get("quiz") || "quiz.txt";
+      const QUIZ_FILE = params.get("quiz") || "Quiz.txt";
+      const ANSWER_FILE = params.get("answer") || "Answer.txt";
+      const IS_TEST_MODE = params.get("test") === "1";
       const STORAGE_KEY = `quiz-rally-progress:${location.pathname}:${IMG_FILE}`;
 
       if (params.get("reset") === "1") {
@@ -128,6 +129,9 @@
         return;
       }
 
+      const rawQ = Number(params.get("q"));
+      const qrQuestionNum = Number.isInteger(rawQ) && rawQ >= 1 && rawQ <= 4 ? rawQ : null;
+
       const board = document.getElementById("board");
       const ctx = board.getContext("2d");
       const statusEl = document.getElementById("status");
@@ -136,6 +140,12 @@
       const choicesEl = document.getElementById("choices");
       const feedbackEl = document.getElementById("feedback");
       const pieceStatusEl = document.getElementById("pieceStatus");
+      const navButtons = document.getElementById("navButtons");
+
+      if (IS_TEST_MODE) {
+        navButtons.style.display = "inline-flex";
+        navButtons.style.gap = "6px";
+      }
 
       const fallbackQuizzes = [
         { q: "サンプル問題1：1年は何か月？", options: ["10か月", "12か月", "24か月", "6か月"], ans: 2, piece: 1 },
@@ -145,10 +155,15 @@
       ];
 
       let quizzes = fallbackQuizzes;
-      let currentQ = 0;
+      let currentQ = qrQuestionNum ? qrQuestionNum - 1 : 0;
       let unlocked = loadProgress();
       let sourceImg = new Image();
       let isCompleteReward = false;
+      let statusParts = [];
+
+      function setStatus() {
+        statusEl.textContent = statusParts.join(" / ");
+      }
 
       function loadProgress() {
         try {
@@ -164,57 +179,235 @@
         } catch (_) {}
       }
 
-function parseQuizTxt(text) {
-  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const list = [];
-  let current = null;
+      function parseQuizTxt(text) {
+        const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const list = [];
+        let current = null;
 
-  for (const line of lines) {
-    const qMatch = line.match(/^Q\d+[\s ]+(.+)$/);
-    if (qMatch) {
-      if (current) list.push(current);
-      current = { q: qMatch[1], options: [], piece: list.length + 1 };
-      continue;
-    }
-    const optMatch = line.match(/^([A-D])[\s ]+(.+)$/);
-    if (optMatch && current) {
-      current.options.push(optMatch[2]);
-    }
-  }
-  if (current) list.push(current);
-  return list;
-}
+        for (const line of lines) {
+          const qMatch = line.match(/^Q\d+[\s ]+(.+)$/);
+          if (qMatch) {
+            if (current) list.push(current);
+            current = { q: qMatch[1], options: [], piece: list.length + 1 };
+            continue;
+          }
+          const optMatch = line.match(/^([A-D])[\s ]+(.+)$/);
+          if (optMatch && current) {
+            current.options.push(optMatch[2]);
+          }
+        }
+        if (current) list.push(current);
+        return list;
+      }
 
-function parseAnswerTxt(text) {
-  const map = { A: 1, B: 2, C: 3, D: 4 };
-  return text
-    .split(/\r?\n/)
-    .map(l => l.trim().toUpperCase())
-    .filter(Boolean)
-    .map(ch => map[ch] || 1);
-}
+      function parseAnswerTxt(text) {
+        const map = { A: 1, B: 2, C: 3, D: 4 };
+        return text
+          .split(/\r?\n/)
+          .map(l => l.trim().toUpperCase())
+          .filter(Boolean)
+          .map(ch => map[ch] || 1);
+      }
 
-Promise.all([
-  fetch("Quiz.txt", { cache: "no-store" }).then(r => r.ok ? r.text() : Promise.reject()),
-  fetch("Answer.txt", { cache: "no-store" }).then(r => r.ok ? r.text() : Promise.reject())
-]).then(([qText, aText]) => {
-  const parsedQ = parseQuizTxt(qText);
-  const answers = parseAnswerTxt(aText);
-  if (parsedQ.length) {
-    quizzes = parsedQ.map((item, i) => ({
-      q: item.q,
-      options: item.options.length === 4 ? item.options : ["A", "B", "C", "D"],
-      ans: answers[i] || 1,
-      piece: (i % 4) + 1
-    }));
-    currentQ = 0;
-    renderQuiz();
-  }
-}).catch(() => {
-  quizzes = fallbackQuizzes;
-  renderQuiz();
-});
+      function drawBoard() {
+        const hasImg = sourceImg.complete && sourceImg.naturalWidth > 0;
+        if (hasImg) {
+          board.width = sourceImg.naturalWidth;
+          board.height = sourceImg.naturalHeight;
+        }
+        const w = board.width;
+        const h = board.height;
+        const hw = Math.floor(w / 2);
+        const hh = Math.floor(h / 2);
+
+        const tiles = [
+          { sx: 0,  sy: 0,  sw: hw,     sh: hh,     dx: 0,  dy: 0,  dw: hw,     dh: hh },
+          { sx: hw, sy: 0,  sw: w - hw, sh: hh,     dx: hw, dy: 0,  dw: w - hw, dh: hh },
+          { sx: 0,  sy: hh, sw: hw,     sh: h - hh, dx: 0,  dy: hh, dw: hw,     dh: h - hh },
+          { sx: hw, sy: hh, sw: w - hw, sh: h - hh, dx: hw, dy: hh, dw: w - hw, dh: h - hh }
+        ];
+
+        ctx.clearRect(0, 0, w, h);
+
+        if (isCompleteReward && hasImg) {
+          ctx.drawImage(sourceImg, 0, 0, w, h);
+          return;
+        }
+
+        tiles.forEach((t, i) => {
+          if (hasImg && unlocked[i]) {
+            ctx.save();
+            ctx.globalAlpha = 1;
+            ctx.drawImage(sourceImg, t.sx, t.sy, t.sw, t.sh, t.dx, t.dy, t.dw, t.dh);
+            ctx.restore();
+          } else {
+            ctx.fillStyle = "#efe6d5";
+            ctx.fillRect(t.dx, t.dy, t.dw, t.dh);
+
+            if (hasImg) {
+              ctx.save();
+              ctx.globalAlpha = 0.18;
+              ctx.drawImage(sourceImg, t.sx, t.sy, t.sw, t.sh, t.dx, t.dy, t.dw, t.dh);
+              ctx.restore();
+            }
+
+            ctx.strokeStyle = "#8a6934";
+            ctx.lineWidth = Math.max(2, Math.floor(w / 260));
+            ctx.strokeRect(t.dx + 2, t.dy + 2, t.dw - 4, t.dh - 4);
+
+            ctx.fillStyle = "#5b4328";
+            ctx.font = `bold ${Math.max(18, Math.floor(w / 32))}px sans-serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(`ピース ${i + 1}`, t.dx + t.dw / 2, t.dy + t.dh / 2);
+          }
+        });
+      }
+
+      function checkRewardMode() {
+        const count = unlocked.filter(Boolean).length;
+        pieceStatusEl.textContent = `獲得ピース: ${count} / 4`;
+        if (count === 4 && sourceImg.complete && sourceImg.naturalWidth > 0) {
+          isCompleteReward = true;
+          document.body.classList.add("reward-mode");
+        } else {
+          isCompleteReward = false;
+          document.body.classList.remove("reward-mode");
+        }
+        drawBoard();
+      }
+
+      function renderQuiz() {
+        choicesEl.innerHTML = "";
+
+        if (!qrQuestionNum && !IS_TEST_MODE) {
+          questionProgress.textContent = "QRチェックポイント待ち";
+          questionText.textContent = "会場のQRコード（1〜4）を読み取って問題を解きましょう。";
+          return;
+        }
+
+        const idx = qrQuestionNum ? qrQuestionNum - 1 : currentQ;
+        const item = quizzes[idx] || fallbackQuizzes[idx] || fallbackQuizzes[0];
+        const already = unlocked[item.piece - 1];
+
+        questionProgress.textContent =
+          `第 ${idx + 1} 問（正解でピース ${item.piece} 獲得${already ? "・済" : ""}）`;
+        questionText.textContent = item.q;
+
+        item.options.forEach((opt, optIdx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = `${["A", "B", "C", "D"][optIdx]}. ${opt}`;
+          btn.addEventListener("click", () => {
+            if (optIdx + 1 === item.ans) {
+              unlocked[item.piece - 1] = true;
+              saveProgress();
+              feedbackEl.textContent = `正解！ピース ${item.piece} を獲得しました。`;
+              checkRewardMode();
+              renderQuiz();
+            } else {
+              feedbackEl.textContent = "残念、会場をよく見てもう一度考えてみよう。";
+            }
+          });
+          choicesEl.appendChild(btn);
+        });
+      }
+
+      document.getElementById("prevQ").addEventListener("click", () => {
+        currentQ = (currentQ - 1 + quizzes.length) % quizzes.length;
+        feedbackEl.textContent = "";
+        renderQuiz();
+      });
+
+      document.getElementById("nextQ").addEventListener("click", () => {
+        currentQ = (currentQ + 1) % quizzes.length;
+        feedbackEl.textContent = "";
+        renderQuiz();
+      });
+
+      document.getElementById("resetBtn").addEventListener("click", () => {
+        unlocked = [false, false, false, false];
+        saveProgress();
+        feedbackEl.textContent = "進行状況をリセットしました。";
+        checkRewardMode();
+        renderQuiz();
+      });
+
+      document.getElementById("imgInput").addEventListener("change", e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          sourceImg = new Image();
+          sourceImg.onload = () => {
+            statusParts = statusParts.filter(s => !s.startsWith("画像:"));
+            statusParts.push(`画像: ${file.name}`);
+            setStatus();
+            checkRewardMode();
+          };
+          sourceImg.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+
+      document.getElementById("txtInput").addEventListener("change", e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          quizzes = parseQuizTxt(String(reader.result || ""));
+          currentQ = 0;
+          feedbackEl.textContent = "";
+          statusParts = statusParts.filter(s => !s.startsWith("クイズ:"));
+          statusParts.push(`クイズ: ${file.name}（${quizzes.length}問）`);
+          setStatus();
+          renderQuiz();
+        };
+        reader.readAsText(file, "utf-8");
+      });
+
+      sourceImg.onload = () => {
+        statusParts = statusParts.filter(s => !s.startsWith("画像:"));
+        statusParts.push(`画像: ${IMG_FILE}`);
+        setStatus();
+        checkRewardMode();
+      };
+      sourceImg.onerror = () => {
+        statusParts = statusParts.filter(s => !s.startsWith("画像:"));
+        statusParts.push(`${IMG_FILE} 未読込（画像差替から選択可）`);
+        setStatus();
+        drawBoard();
+      };
+      sourceImg.src = IMG_FILE;
+
+      Promise.all([
+        fetch(QUIZ_FILE, { cache: "no-store" }).then(r => r.ok ? r.text() : Promise.reject()),
+        fetch(ANSWER_FILE, { cache: "no-store" }).then(r => r.ok ? r.text() : Promise.reject())
+      ]).then(([qText, aText]) => {
+        const parsedQ = parseQuizTxt(qText);
+        const answers = parseAnswerTxt(aText);
+        if (parsedQ.length) {
+          quizzes = parsedQ.map((item, i) => ({
+            q: item.q,
+            options: item.options.length === 4 ? item.options : ["A", "B", "C", "D"],
+            ans: answers[i] || 1,
+            piece: (i % 4) + 1
+          }));
+          statusParts = statusParts.filter(s => !s.startsWith("クイズ:"));
+          statusParts.push(`クイズ: ${QUIZ_FILE}/${ANSWER_FILE}（${quizzes.length}問）`);
+          setStatus();
+        }
+        renderQuiz();
+      }).catch(() => {
+        quizzes = fallbackQuizzes;
+        statusParts = statusParts.filter(s => !s.startsWith("クイズ:"));
+        statusParts.push("サンプル問題を使用中");
+        setStatus();
+        renderQuiz();
+      });
+
       checkRewardMode();
+      renderQuiz();
     })();
   </script>
 </body>
